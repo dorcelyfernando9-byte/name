@@ -12,7 +12,6 @@ end
 
 local Players      = game:GetService("Players")
 local RunService   = game:GetService("RunService")
-local TweenService = game:GetService("TweenService")
 local UIS          = game:GetService("UserInputService")
 local CoreGui      = game:GetService("CoreGui")
 local RS           = game:GetService("ReplicatedStorage")
@@ -28,11 +27,28 @@ end
 
 local SwingAim        = BaseballEvents:WaitForChild("SwingAim", 10)
 local SwingContactAim = BaseballEvents:WaitForChild("SwingContactAim", 10)
+if not SwingAim or not SwingContactAim then
+    warn("[BB] Remotes SwingAim/SwingContactAim no encontrados")
+    return
+end
 
-local Modules         = RS:WaitForChild("Modules", 10)
-local ClientBallState = require(Modules:WaitForChild("ClientBallState"))
-local PitchPath       = require(Modules:WaitForChild("PitchPath"))
-local Swing           = require(Modules:WaitForChild("Swing"))
+local Modules = RS:WaitForChild("Modules", 10)
+if not Modules then
+    warn("[BB] ReplicatedStorage.Modules no encontrado")
+    return
+end
+
+local mCBS = Modules:WaitForChild("ClientBallState", 10)
+local mPP  = Modules:WaitForChild("PitchPath", 10)
+local mSw  = Modules:WaitForChild("Swing", 10)
+if not mCBS or not mPP or not mSw then
+    warn("[BB] Módulos ClientBallState/PitchPath/Swing no encontrados")
+    return
+end
+
+local ClientBallState = require(mCBS)
+local PitchPath       = require(mPP)
+local Swing           = require(mSw)
 
 local SwingCfg = Swing.Config
 
@@ -74,11 +90,10 @@ local State = {
     onlyStrikes  = true,
     powerMode    = true,   -- true = "Power" (Barrel/HR), false = "Contact"
     pitchPredict = true,
-    hrOffsetY    = 0,      -- 0 = centro exacto (32° BarrelAngle)
 }
 
-local firedPathIds = {}
-local lastPathId   = nil
+local lastFiredPathId = nil
+local lastPathId      = nil
 
 local function getServerNow()
     if ClientBallState.pitchClock then
@@ -135,7 +150,8 @@ local function stroke(col, th, p)
 end
 
 -- ── GUI Principal ────────────────────────────────────────
-local guiParent = (pcall(function() return CoreGui.Name end) and CoreGui) or LP:WaitForChild("PlayerGui")
+local hui = type(gethui) == "function" and gethui() or nil
+local guiParent = hui or (pcall(function() return CoreGui.Name end) and CoreGui) or LP:WaitForChild("PlayerGui")
 local oldGui = guiParent:FindFirstChild("BB_HelperGui")
 if oldGui then oldGui:Destroy() end
 
@@ -143,7 +159,9 @@ local sg = Instance.new("ScreenGui")
 sg.Name = "BB_HelperGui"
 sg.ResetOnSpawn = false
 sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-sg.Parent = guiParent
+if not pcall(function() sg.Parent = guiParent end) then
+    sg.Parent = LP:WaitForChild("PlayerGui")
+end
 trackObj(sg)
 
 -- Botón circular flotante (arrastrable)
@@ -326,6 +344,11 @@ trackConn(RunService.RenderStepped:Connect(function(dt)
     local path = ClientBallState.pitchPath
     if not path or not PitchPath.valid(path) then
         predDot.Transparency = 1
+        if lastPathId ~= nil then
+            lastPathId = nil
+            statusLbl.Text = "Esperando lanzamiento..."
+            statusLbl.TextColor3 = C.muted
+        end
         return
     end
 
@@ -334,6 +357,9 @@ trackConn(RunService.RenderStepped:Connect(function(dt)
     if now < path.releaseTime or (endT and now > endT) then
         if lastPathId == path.id then
             predDot.Transparency = 1
+            lastPathId = nil
+            statusLbl.Text = "Esperando lanzamiento..."
+            statusLbl.TextColor3 = C.muted
         end
         return
     end
@@ -355,7 +381,7 @@ trackConn(RunService.RenderStepped:Connect(function(dt)
         statusLbl.TextColor3 = strike and C.green or C.red
     end
 
-    if not State.autoSwing or firedPathIds[path.id] then
+    if not State.autoSwing or lastFiredPathId == path.id then
         return
     end
     if State.onlyStrikes and not strike then
@@ -366,15 +392,15 @@ trackConn(RunService.RenderStepped:Connect(function(dt)
     if not tContact then return end
 
     local tSwing = tContact - SwingCfg.Timing.SwingToContact
-    if now < tSwing then return end
+    if now < tSwing or now > tContact then return end
 
-    firedPathIds[path.id] = true
+    lastFiredPathId = path.id
 
     local judged = Swing.Timing.judge(path, tSwing)
-    local sightPos = Swing.sight(LP, judged) or judged.crossing or posPlate
+    local sightPos = (judged and (Swing.sight(LP, judged) or judged.crossing)) or posPlate
     if not sightPos then return end
 
-    local aimPos = Vector3.new(sightPos.X, sightPos.Y + State.hrOffsetY, sightPos.Z)
+    local aimPos = Vector3.new(sightPos.X, sightPos.Y, sightPos.Z)
     local swingType = State.powerMode and "Power" or "Contact"
     local fps = math.floor(1 / math.max(dt, 1 / 240) + 0.5)
 
