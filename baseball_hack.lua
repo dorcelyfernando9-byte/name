@@ -49,6 +49,8 @@ end
 local ClientBallState = require(mCBS)
 local PitchPath       = require(mPP)
 local Swing           = require(mSw)
+local mTC             = Modules:FindFirstChild("TimingConfig")
+local TimingConfig    = mTC and require(mTC) or nil
 
 local SwingCfg = Swing.Config
 
@@ -86,7 +88,7 @@ ENV._BB_UNLOAD = unload
 
 -- ── Estado ───────────────────────────────────────────────
 local State = {
-    autoSwing    = false,
+    autoSwing    = true,
     onlyStrikes  = true,
     powerMode    = true,   -- true = "Power" (Barrel/HR), false = "Contact"
     pitchPredict = true,
@@ -397,14 +399,25 @@ trackConn(RunService.RenderStepped:Connect(function(dt)
     lastFiredPathId = path.id
 
     local judged = Swing.Timing.judge(path, tSwing)
-    local sightPos = (judged and (Swing.sight(LP, judged) or judged.crossing)) or posPlate
+    local okSight, projected = false, nil
+    if judged then
+        okSight, projected = pcall(Swing.sight, LP, judged)
+    end
+    local sightPos = (okSight and projected) or (judged and judged.crossing) or posPlate
     if not sightPos then return end
 
     local aimPos = Vector3.new(sightPos.X, sightPos.Y, sightPos.Z)
     local swingType = State.powerMode and "Power" or "Contact"
     local fps = math.floor(1 / math.max(dt, 1 / 240) + 0.5)
+    local diag = {
+        dk = (TimingConfig and TimingConfig.deviceKind and TimingConfig.deviceKind()) or "Touch",
+        sh = ClientBallState.pitchShift or 0,
+        rt = tSwing - path.releaseTime,
+    }
 
-    SwingAim:FireServer(path.id, aimPos, tSwing, swingType, fps, nil)
+    SwingAim:FireServer(path.id, aimPos, tSwing, swingType, fps, diag)
+    statusLbl.Text = "SWING! · " .. swingType
+    statusLbl.TextColor3 = C.yellow
 
     local delaySec = math.max(0, tContact - getServerNow())
     task.delay(delaySec, function()
