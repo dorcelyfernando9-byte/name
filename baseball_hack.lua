@@ -46,11 +46,18 @@ if not mCBS or not mPP or not mSw then
     return
 end
 
-local ClientBallState = require(mCBS)
-local PitchPath       = require(mPP)
-local Swing           = require(mSw)
+local gameRequire = (type(getrenv) == "function" and type(getrenv().require) == "function" and getrenv().require) or require
+local function safeRequire(mod)
+    local ok, res = pcall(gameRequire, mod)
+    if ok and res ~= nil then return res end
+    return require(mod)
+end
+
+local ClientBallState = safeRequire(mCBS)
+local PitchPath       = safeRequire(mPP)
+local Swing           = safeRequire(mSw)
 local mTC             = Modules:FindFirstChild("TimingConfig")
-local TimingConfig    = mTC and require(mTC) or nil
+local TimingConfig    = mTC and safeRequire(mTC) or nil
 
 local SwingCfg = Swing.Config
 
