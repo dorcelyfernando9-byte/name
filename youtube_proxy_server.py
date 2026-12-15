@@ -289,6 +289,25 @@ def info():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
+def send_tracked_file(cache_file, cache_key, title, format_type):
+    """Envía el archivo y expone X-File-Id para que el cliente confirme recepción con /verifyupload"""
+    resp = send_file(
+        cache_file,
+        as_attachment=True,
+        download_name=f"{title}.{format_type}"
+    )
+    resp.headers['X-File-Id'] = cache_key
+    resp.headers['Access-Control-Expose-Headers'] = 'X-File-Id, Content-Disposition'
+    return resp
+
+def sha256_file(path):
+    """Calcula SHA-256 de un archivo en disco"""
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(65536), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
 @app.route('/download')
 def download():
     """Descarga audio (MP3) o video (MP4)"""
@@ -322,10 +341,8 @@ def download():
         
         # Si está en cache y es reciente, retornar
         if cache_file.exists() and (time.time() - cache_file.stat().st_mtime) < CACHE_TTL:
-            return send_file(
-                cache_file,
-                as_attachment=True,
-                download_name=f"{info.get('title', 'download')}.{format_type}"
+            return send_tracked_file(
+                cache_file, cache_key, info.get('title', 'download'), format_type
             )
         
         # Descargar
@@ -370,14 +387,71 @@ def download():
         # Limpiar cache si es necesario
         threading.Thread(target=clean_cache, daemon=True).start()
         
-        return send_file(
-            cache_file,
-            as_attachment=True,
-            download_name=f"{info.get('title', 'download')}.{format_type}"
+        return send_tracked_file(
+            cache_file, cache_key, info.get('title', 'download'), format_type
         )
     
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+@app.route('/verifyupload', methods=['POST', 'GET'])
+def verify_upload():
+    """Verifica que el cliente recibió el archivo completo (size + sha256) y lo borra del servidor"""
+    data = request.get_json(silent=True) or {}
+    file_id = (data.get('file_id') or request.args.get('file_id') or '').strip()
+    size_raw = data.get('size') if 'size' in data else request.args.get('size')
+    client_sha256 = (data.get('sha256') or request.args.get('sha256') or '').strip().lower()
+
+    if not file_id:
+        url = (data.get('url') or request.args.get('url') or '').strip()
+        format_type = (data.get('format') or request.args.get('format') or 'mp3').lower()
+        quality = (data.get('quality') or request.args.get('quality') or 'best').lower()
+        if url:
+            file_id = f"{get_video_id(url)}_{format_type}_{quality}"
+
+    if not file_id or size_raw is None or not client_sha256:
+        return jsonify({
+            "verified": False,
+            "deleted": False,
+            "error": "Missing required fields: file_id (or url), size, sha256"
+        }), 400
+
+    # Evitar path traversal en file_id
+    safe_id = "".join(c for c in file_id if c.isalnum() or c in "_-")
+    if not safe_id or safe_id != file_id:
+        return jsonify({"verified": False, "deleted": False, "error": "Invalid file_id"}), 400
+
+    try:
+        expected_size = int(size_raw)
+    except (TypeError, ValueError):
+        return jsonify({"verified": False, "deleted": False, "error": "Invalid size"}), 400
+
+    matches = [f for f in CACHE_DIR.glob(f"{safe_id}.*") if f.is_file()]
+    if not matches:
+        return jsonify({"verified": False, "deleted": False, "error": "File not found"}), 404
+
+    target = matches[0]
+    actual_size = target.stat().st_size
+    actual_sha256 = sha256_file(target)
+
+    if expected_size != actual_size or client_sha256 != actual_sha256:
+        return jsonify({
+            "verified": False,
+            "deleted": False,
+            "error": "Verification failed: size or sha256 mismatch"
+        }), 400
+
+    try:
+        target.unlink()
+    except Exception as e:
+        return jsonify({"verified": True, "deleted": False, "error": str(e)}), 500
+
+    return jsonify({
+        "verified": True,
+        "deleted": True,
+        "file_id": safe_id,
+        "size": actual_size
+    })
 
 if __name__ == '__main__':
     # Render usa la variable PORT
