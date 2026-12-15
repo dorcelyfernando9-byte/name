@@ -31,6 +31,33 @@ MAX_DURATION = 600  # 10 minutos máximo
 RATE_LIMIT = {}  # {ip: [timestamps]}
 RATE_LIMIT_MAX = 20  # 20 requests por minuto
 
+COOKIES_FILE = Path("/tmp/yt_cookies.txt")
+
+def get_cookie_file():
+    """Escribe cookies de YouTube desde env var si existen"""
+    if COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 0:
+        return str(COOKIES_FILE)
+    raw = os.environ.get("YOUTUBE_COOKIES", "").strip()
+    if not raw:
+        b64 = os.environ.get("YOUTUBE_COOKIES_B64", "").strip()
+        if b64:
+            import base64
+            raw = base64.b64decode(b64).decode("utf-8", errors="ignore")
+    if raw:
+        COOKIES_FILE.write_text(raw + "\n", encoding="utf-8")
+        return str(COOKIES_FILE)
+    return None
+
+def make_ydl_opts(extra=None):
+    """Construye opciones base de yt-dlp con cookies si están configuradas"""
+    opts = {'quiet': True, 'no_warnings': True}
+    cookie_file = get_cookie_file()
+    if cookie_file:
+        opts['cookiefile'] = cookie_file
+    if extra:
+        opts.update(extra)
+    return opts
+
 def clean_cache():
     """Limpia cache antiguo"""
     try:
@@ -76,7 +103,7 @@ def get_video_id(url):
     """Extrae ID del video de la URL"""
     # YouTube
     if 'youtube.com' in url or 'youtu.be' in url:
-        ydl_opts = {'quiet': True, 'no_warnings': True}
+        ydl_opts = make_ydl_opts()
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             try:
                 info = ydl.extract_info(url, download=False)
@@ -201,12 +228,10 @@ def search():
         return jsonify({"error": "Missing query parameter 'q'"}), 400
     
     try:
-        ydl_opts = {
-            'quiet': True,
-            'no_warnings': True,
+        ydl_opts = make_ydl_opts({
             'extract_flat': True,
             'force_generic_extractor': False,
-        }
+        })
         
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             search_url = f"ytsearch{limit}:{query}"
@@ -244,10 +269,7 @@ def info():
         return jsonify({"error": "Missing 'url' parameter"}), 400
     
     try:
-        ydl_opts = {
-            'quiet': True,
-            'no_warnings': True,
-        }
+        ydl_opts = make_ydl_opts()
         
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=False)
@@ -286,7 +308,7 @@ def download():
     
     try:
         # Verificar duración antes de descargar
-        with yt_dlp.YoutubeDL({'quiet': True, 'no_warnings': True}) as ydl:
+        with yt_dlp.YoutubeDL(make_ydl_opts()) as ydl:
             info = ydl.extract_info(url, download=False)
             duration = info.get('duration', 0)
             
@@ -308,7 +330,7 @@ def download():
         
         # Descargar
         if format_type == 'mp3':
-            ydl_opts = {
+            ydl_opts = make_ydl_opts({
                 'format': 'bestaudio/best',
                 'postprocessors': [{
                     'key': 'FFmpegExtractAudio',
@@ -316,9 +338,7 @@ def download():
                     'preferredquality': '192',
                 }],
                 'outtmpl': str(cache_file.with_suffix('')),
-                'quiet': True,
-                'no_warnings': True,
-            }
+            })
         else:  # mp4
             if quality == 'best':
                 format_str = 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best'
@@ -329,12 +349,10 @@ def download():
             else:
                 format_str = 'best[ext=mp4]/best'
             
-            ydl_opts = {
+            ydl_opts = make_ydl_opts({
                 'format': format_str,
                 'outtmpl': str(cache_file.with_suffix('')),
-                'quiet': True,
-                'no_warnings': True,
-            }
+            })
         
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             ydl.download([url])
